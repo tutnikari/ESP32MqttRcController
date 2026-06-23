@@ -1,16 +1,21 @@
 import Slider from "@react-native-community/slider";
 import { useFocusEffect } from "expo-router";
 import * as ScreenOrientation from "expo-screen-orientation";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import {
+  BackHandler,
+  Modal,
   Pressable,
   SafeAreaView,
   StatusBar,
   StyleSheet,
   Text,
   View,
+  useColorScheme,
 } from "react-native";
-import { mqttHelper, TOPIC_CONTROL } from "../lib/mqtt";
+import { TouchableOpacity as RNGHTouchable } from "react-native-gesture-handler";
+import MapView, { Marker } from "react-native-maps";
+import { mqttHelper, TOPIC_CONTROL, TOPIC_GPS } from "../lib/mqtt";
 
 // ──────────────────────────────────────────────
 //  COMMANDS
@@ -28,191 +33,182 @@ const CMD_HORN_ON = "V";
 const CMD_HORN_OFF = "v";
 const CMD_EXTRA_ON = "X";
 const CMD_EXTRA_OFF = "x";
-const CMD_SPEED_100 = "q";
+const CMD_SPEED_100 = "9";
 
-// ──────────────────────────────────────────────
-//  COLORS
-// ──────────────────────────────────────────────
-const colorBg = "#151515";
-const colorBorder = "#333333";
-const colorTextMuted = "#888888";
-const colorTextWhite = "#FFFFFF";
 const colorAccentBlue = "#3B82F6";
 
-type Dir = "forward" | "backward" | "left" | "right";
+const mapStyleDark = [
+  { elementType: "geometry", stylers: [{ color: "#242f3e" }] },
+  { elementType: "labels.text.fill", stylers: [{ color: "#746855" }] },
+  { elementType: "labels.text.stroke", stylers: [{ color: "#242f3e" }] },
+  { featureType: "administrative.locality", elementType: "labels.text.fill", stylers: [{ color: "#d59563" }] },
+  { featureType: "poi", elementType: "labels.text.fill", stylers: [{ color: "#d59563" }] },
+  { featureType: "poi.park", elementType: "geometry", stylers: [{ color: "#263c3f" }] },
+  { featureType: "poi.park", elementType: "labels.text.fill", stylers: [{ color: "#6b9a76" }] },
+  { featureType: "road", elementType: "geometry", stylers: [{ color: "#38414e" }] },
+  { featureType: "road", elementType: "geometry.stroke", stylers: [{ color: "#212a37" }] },
+  { featureType: "road", elementType: "labels.text.fill", stylers: [{ color: "#9ca5b3" }] },
+  { featureType: "road.highway", elementType: "geometry", stylers: [{ color: "#746855" }] },
+  { featureType: "road.highway", elementType: "geometry.stroke", stylers: [{ color: "#1f2835" }] },
+  { featureType: "road.highway", elementType: "labels.text.fill", stylers: [{ color: "#f3d19c" }] },
+  { featureType: "transit", elementType: "geometry", stylers: [{ color: "#2f3948" }] },
+  { featureType: "transit.station", elementType: "labels.text.fill", stylers: [{ color: "#d59563" }] },
+  { featureType: "water", elementType: "geometry", stylers: [{ color: "#17263c" }] },
+  { featureType: "water", elementType: "labels.text.fill", stylers: [{ color: "#515c6d" }] },
+  { featureType: "water", elementType: "labels.text.stroke", stylers: [{ color: "#17263c" }] },
+];
 
 // ──────────────────────────────────────────────
 //  SCREEN
 // ──────────────────────────────────────────────
 export default function ControllerScreen() {
+  const isDark = useColorScheme() !== "light";
+
+  const theme = useMemo(() => ({
+    bg: isDark ? "#121212" : "#F5F5F5",
+    card: isDark ? "#1E1E1E" : "#FFFFFF",
+    border: isDark ? "#333333" : "#DDDDDD",
+    text: isDark ? "#FFFFFF" : "#111111",
+    textMuted: isDark ? "#888888" : "#666666",
+    btnActive: isDark ? "#5A5A5A" : "#D0D0D0",
+    btnInactiveBg: isDark ? "#1E1E1E" : "#FFFFFF",
+    centerBtnActiveBg: isDark ? "#333333" : "#E0E0E0",
+    mapShadow: isDark ? "rgba(0,0,0,0.5)" : "rgba(0,0,0,0.1)",
+  }), [isDark]);
+
   const [isConnected, setIsConnected] = useState(false);
-  const [isDepanOn, setIsDepanOn] = useState(false);
-  const [isBelakangOn, setIsBelakangOn] = useState(false);
-  const [isLinefollowerOn, setIsLinefollowerOn] = useState(false);
-  const [speed, setSpeed] = useState(5);
+  const [mapExpanded, setMapExpanded] = useState(false);
+  const [gpsData, setGpsData] = useState({ lat: -8.123456, lng: 115.123456 });
 
-  // Visual highlight state (triggers re-render for button animation)
-  const [pressedMaju, setPressedMaju] = useState(false);
-  const [pressedMundur, setPressedMundur] = useState(false);
-  const [pressedKiri, setPressedKiri] = useState(false);
-  const [pressedKanan, setPressedKanan] = useState(false);
+  // UI Control states
+  const [speedVal, setSpeedVal] = useState(5);
 
-  // Logical move state – mutated directly, no re-render
-  const moveState = useRef<Record<Dir, boolean>>({
-    forward: false,
-    backward: false,
-    left: false,
-    right: false,
+  // Independent Vehicle States
+  const [arahGerak, setArahGerak] = useState("S");
+  const [arahBelok, setArahBelok] = useState("S");
+  const [speedState, setSpeedState] = useState("5");
+  const [klakson, setKlakson] = useState("v");
+  const [lfMode, setLfMode] = useState("x");
+  const [lampuBelakang, setLampuBelakang] = useState("u");
+  const [lampuPolisi, setLampuPolisi] = useState("w");
+  const [emergency, setEmergency] = useState("S");
+
+  // Ref to hold the latest state for the heartbeat interval to avoid stale closures
+  const vehicleStateRef = useRef({
+    arah_gerak: arahGerak,
+    arah_belok: arahBelok,
+    speed: speedState,
+    klakson: klakson,
+    lf_mode: lfMode,
+    lampu_belakang: lampuBelakang,
+    lampu_polisi: lampuPolisi,
+    emergency: emergency,
   });
 
-  // Full vehicle JSON payload
-  const vehicleState = useRef({
-    arah_gerak: CMD_STOP,
-    arah_belok: CMD_STOP,
-    speed: "5",
-    klakson: "v",
-    lf_mode: "x",
-    lampu_belakang: "u",
-    lampu_polisi: "w",
-    emergency: "S",
-  });
-
-  const sendCommand = (updates: Partial<typeof vehicleState.current>) => {
-    vehicleState.current = { ...vehicleState.current, ...updates };
-    if (mqttHelper.isConnected) {
-      mqttHelper.publish(TOPIC_CONTROL, JSON.stringify(vehicleState.current));
-    }
-  };
-
-  const flushMove = () => {
-    const { forward, backward, left, right } = moveState.current;
-    sendCommand({
-      arah_gerak: forward ? CMD_FORWARD : backward ? CMD_BACKWARD : CMD_STOP,
-      arah_belok: left ? CMD_LEFT : right ? CMD_RIGHT : CMD_STOP,
-    });
-  };
-
-  // ──────────────────────────────────────────────
-  //  SINGLE RESPONDER on main content area
-  //  Maps each touch to a button via layout refs
-  // ──────────────────────────────────────────────
-  const mainRef = useRef<View>(null);
-  // Absolute layout of the main View, captured via measure()
-  const mainLayout = useRef({ pageX: 0, pageY: 0, width: 0, height: 0 });
-  // Per-touch: which Dir is it pressing?
-  const touchMap = useRef<Map<number, Dir | null>>(new Map());
-
-  const measureMain = () => {
-    mainRef.current?.measure((x, y, w, h, px, py) => {
-      mainLayout.current = { pageX: px, pageY: py, width: w, height: h };
-    });
-  };
-
-  /**
-   * Determine which button a touch point belongs to.
-   * Left 30% of main → MAJU (top half) or MUNDUR (bottom half).
-   * Right 30% of main → KIRI (left half) or KANAN (right half).
-   * Center 40% → null (slider / toggles area).
-   */
-  const getDir = (pageX: number, pageY: number): Dir | null => {
-    const { pageX: ox, pageY: oy, width, height } = mainLayout.current;
-    const relX = pageX - ox;
-    const relY = pageY - oy;
-    if (relX < 0 || relX > width || relY < 0 || relY > height) return null;
-
-    const leftZoneW = width * 0.32;
-    const rightZoneX = width * 0.68;
-
-    if (relX <= leftZoneW) {
-      return relY < height / 2 ? "forward" : "backward";
-    }
-    if (relX >= rightZoneX) {
-      return relX - rightZoneX < (width - rightZoneX) / 2 ? "left" : "right";
-    }
-    return null;
-  };
-
-  const applyMoveState = () => {
-    const s = moveState.current;
-    setPressedMaju(s.forward);
-    setPressedMundur(s.backward);
-    setPressedKiri(s.left);
-    setPressedKanan(s.right);
-    flushMove();
-  };
-
-  // Grant/Move: add or update touches
-  const onTouchEvent = (evt: any) => {
-    const { changedTouches } = evt.nativeEvent;
-    for (const t of changedTouches) {
-      const id = t.identifier as number;
-      const dir = getDir(t.pageX, t.pageY);
-
-      // Release old direction for this finger if it moved zones
-      const prev = touchMap.current.get(id);
-      if (prev && prev !== dir) moveState.current[prev] = false;
-
-      touchMap.current.set(id, dir);
-      if (dir) moveState.current[dir] = true;
-    }
-    applyMoveState();
-  };
-
-  // Release: only the finger(s) in changedTouches are lifted
-  const onTouchRelease = (evt: any) => {
-    const { changedTouches } = evt.nativeEvent;
-    for (const t of changedTouches) {
-      const id = t.identifier as number;
-      const prev = touchMap.current.get(id);
-      if (prev) moveState.current[prev] = false;
-      touchMap.current.delete(id);
-    }
-    applyMoveState();
-  };
-
-  // Terminate: OS stole the responder — clear EVERYTHING
-  const onTouchTerminate = () => {
-    touchMap.current.clear();
-    moveState.current = {
-      forward: false,
-      backward: false,
-      left: false,
-      right: false,
+  // Sync ref with states
+  useEffect(() => {
+    vehicleStateRef.current = {
+      arah_gerak: arahGerak,
+      arah_belok: arahBelok,
+      speed: speedState,
+      klakson: klakson,
+      lf_mode: lfMode,
+      lampu_belakang: lampuBelakang,
+      lampu_polisi: lampuPolisi,
+      emergency: emergency,
     };
-    applyMoveState();
-  };
+  }, [arahGerak, arahBelok, speedState, klakson, lfMode, lampuBelakang, lampuPolisi, emergency]);
+
+  // Publish helper
+  const publishState = useCallback(() => {
+    if (mqttHelper.isConnected) {
+      mqttHelper.publish(TOPIC_CONTROL, JSON.stringify(vehicleStateRef.current));
+    }
+  }, []);
 
   // ──────────────────────────────────────────────
-  //  LIFECYCLE
+  //  MQTT PUBLISH EFFECT (Instant & Heartbeat)
   // ──────────────────────────────────────────────
+  const firstRender = useRef(true);
+
+  useEffect(() => {
+    // Instant publish on any state change (except very first render to prevent startup movement)
+    if (!firstRender.current) {
+      publishState();
+    } else {
+      firstRender.current = false;
+    }
+
+    // Heartbeat every 200ms ONLY if a button is currently being held
+    const interval = setInterval(() => {
+      const st = vehicleStateRef.current;
+      if (st.arah_gerak !== "S" || st.arah_belok !== "S" || st.klakson !== "v") {
+        publishState();
+      }
+    }, 200);
+
+    return () => clearInterval(interval);
+  }, [
+    arahGerak,
+    arahBelok,
+    speedState,
+    klakson,
+    lfMode,
+    lampuBelakang,
+    lampuPolisi,
+    emergency,
+    isConnected,
+    publishState
+  ]);
+
+  // ── Back button handler ──
+  useEffect(() => {
+    const backHandler = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (mapExpanded) { setMapExpanded(false); return true; }
+      return false;
+    });
+    return () => backHandler.remove();
+  }, [mapExpanded]);
+
   useFocusEffect(
     useCallback(() => {
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
-      return () => {
-        ScreenOrientation.unlockAsync();
-      };
+      return () => { ScreenOrientation.unlockAsync(); };
     }, []),
   );
 
   useEffect(() => {
-    mqttHelper.onConnectionSuccessful = () => setIsConnected(true);
+    mqttHelper.onConnectionSuccessful = () => {
+      setIsConnected(true);
+      mqttHelper.subscribe(TOPIC_GPS);
+    };
     mqttHelper.onConnectionFailed = () => setIsConnected(false);
-    mqttHelper.onConnectionLost = () => setIsConnected(false);
+    mqttHelper.onConnectionLost  = () => setIsConnected(false);
+    mqttHelper.onDisconnected    = () => setIsConnected(false);
+
+    mqttHelper.onMessageReceived = (topic, message) => {
+      if (topic === TOPIC_GPS) {
+        try {
+          const data = JSON.parse(message);
+          if (typeof data.lat === "number" && typeof data.lng === "number") {
+            setGpsData({ lat: data.lat, lng: data.lng });
+          }
+        } catch (e) {
+          console.log("Invalid GPS payload", message);
+        }
+      }
+    };
+
     return () => mqttHelper.disconnect();
   }, []);
 
   const toggleConnect = () => {
-    if (isConnected) mqttHelper.disconnect();
-    else mqttHelper.connect();
-  };
-
-  const handleSpeedChange = (val: number) => {
-    setSpeed(val);
-    let speedStr = "0";
-    if (val === 0) speedStr = "0";
-    else if (val >= 1 && val <= 9) speedStr = String(val);
-    else if (val === 10) speedStr = CMD_SPEED_100;
-    sendCommand({ speed: speedStr });
+    if (isConnected) {
+      setIsConnected(false); // optimistic update
+      mqttHelper.disconnect();
+    } else {
+      mqttHelper.connect();
+    }
   };
 
   // ──────────────────────────────────────────────
@@ -223,52 +219,26 @@ export default function ControllerScreen() {
       onPress={onPress}
       style={({ pressed }) => [
         styles.topBtn,
-        isActive && {
-          backgroundColor: customColor || "#222",
-          borderColor: customColor || "#555",
-        },
-        pressed && !isActive && { backgroundColor: "#222" },
+        { borderColor: theme.border },
+        isActive && { backgroundColor: customColor || theme.centerBtnActiveBg, borderColor: customColor || theme.border },
+        pressed && !isActive && { backgroundColor: theme.centerBtnActiveBg },
       ]}
     >
-      <Text style={styles.topBtnText}>{label}</Text>
+      <Text style={[styles.topBtnText, { color: isDark ? "#FFFFFF" : isActive ? "#FFFFFF" : theme.text }]}>{label}</Text>
     </Pressable>
   );
 
-  const CenterButton = ({
-    label,
-    icon,
-    onPress,
-    isActive,
-    isMomentary,
-    onPressIn,
-    onPressOut,
-  }: any) => {
+  const CenterButton = ({ label, icon, onPress, isActive, isMomentary, onPressIn, onPressOut }: any) => {
     const [btnPressed, setBtnPressed] = useState(false);
     const active = isMomentary ? btnPressed : isActive;
     return (
       <Pressable
         onPress={!isMomentary ? onPress : undefined}
-        onPressIn={
-          isMomentary
-            ? () => {
-                setBtnPressed(true);
-                if (onPressIn) onPressIn();
-              }
-            : undefined
-        }
-        onPressOut={
-          isMomentary
-            ? () => {
-                setBtnPressed(false);
-                if (onPressOut) onPressOut();
-              }
-            : undefined
-        }
-        style={[styles.centerBtn, active && styles.centerBtnActive]}
+        onPressIn={isMomentary ? () => { setBtnPressed(true); if (onPressIn) onPressIn(); } : undefined}
+        onPressOut={isMomentary ? () => { setBtnPressed(false); if (onPressOut) onPressOut(); } : undefined}
+        style={[styles.centerBtn, { borderColor: theme.border }, active && { backgroundColor: theme.centerBtnActiveBg }]}
       >
-        <Text style={styles.centerBtnText}>
-          {icon} {label}
-        </Text>
+        <Text style={[styles.centerBtnText, { color: theme.text }]}>{icon} {label}</Text>
       </Pressable>
     );
   };
@@ -277,145 +247,174 @@ export default function ControllerScreen() {
   //  RENDER
   // ──────────────────────────────────────────────
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
       <StatusBar hidden />
+
+      {/* ── FULLSCREEN MAP MODAL ── */}
+      <Modal visible={mapExpanded} transparent animationType="fade" onRequestClose={() => setMapExpanded(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalMapWrapper}>
+            <View style={styles.modalMapInner}>
+              <MapView
+                style={StyleSheet.absoluteFillObject}
+                customMapStyle={isDark ? mapStyleDark : []}
+                region={{ latitude: gpsData.lat, longitude: gpsData.lng, latitudeDelta: 0.005, longitudeDelta: 0.005 }}
+              >
+                <Marker coordinate={{ latitude: gpsData.lat, longitude: gpsData.lng }} />
+              </MapView>
+              <Pressable style={styles.modalCloseBtn} onPress={() => setMapExpanded(false)}>
+                <Text style={styles.modalCloseBtnText}>✕</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* ── HEADER ── */}
       <View style={styles.header}>
-        <TopButton
-          label="DEPAN"
-          isActive={isDepanOn}
-          customColor="#8B5CF6"
-          onPress={() => {
-            const next = !isDepanOn;
-            setIsDepanOn(next);
-            sendCommand({ lampu_polisi: next ? CMD_FRONT_ON : CMD_FRONT_OFF });
-          }}
-        />
-        <TopButton
-          label="BELAKANG"
-          isActive={isBelakangOn}
-          customColor="#06B6D4"
-          onPress={() => {
-            const next = !isBelakangOn;
-            setIsBelakangOn(next);
-            sendCommand({ lampu_belakang: next ? CMD_BACK_ON : CMD_BACK_OFF });
-          }}
-        />
-        <View style={styles.topBtn}>
-          <Text style={styles.topBtnText}>
-            <Text style={{ color: isConnected ? "#34D399" : "#888" }}>●</Text>{" "}
-            KOCEPPP
+        <TopButton label="DEPAN" isActive={lampuPolisi === CMD_FRONT_ON} customColor="#8B5CF6"
+          onPress={() => setLampuPolisi(prev => prev === CMD_FRONT_ON ? CMD_FRONT_OFF : CMD_FRONT_ON)} />
+        <TopButton label="BELAKANG" isActive={lampuBelakang === CMD_BACK_ON} customColor="#06B6D4"
+          onPress={() => setLampuBelakang(prev => prev === CMD_BACK_ON ? CMD_BACK_OFF : CMD_BACK_ON)} />
+        <View style={[styles.topBtn, { borderColor: theme.border }]}>
+          <Text style={[styles.topBtnText, { color: theme.text }]}>
+            <Text style={{ color: isConnected ? "#34D399" : theme.textMuted }}>●</Text>{" "}KOCEPPP
           </Text>
         </View>
         <TopButton
           label={isConnected ? "DISCONNECT" : "CONNECT"}
           isActive={true}
           customColor={isConnected ? "#EF4444" : "#10B981"}
-          onPress={toggleConnect}
+          onPress={() => {
+            if (isConnected) {
+              setIsConnected(false);
+              mqttHelper.disconnect();
+            } else {
+              mqttHelper.connect();
+            }
+          }}
         />
       </View>
 
-      {/* ── MAIN (single Responder for all touch events) ── */}
-      <View
-        ref={mainRef}
-        style={styles.main}
-        onLayout={measureMain}
-        onStartShouldSetResponder={() => true}
-        onMoveShouldSetResponder={() => true}
-        onResponderGrant={(e) => {
-          measureMain();
-          onTouchEvent(e);
-        }}
-        onResponderMove={(e) => onTouchEvent(e)}
-        onResponderRelease={(e) => onTouchRelease(e)}
-        onResponderTerminate={() => onTouchTerminate()}
-      >
-        {/* ── LEFT: MAJU / MUNDUR ── */}
-        <View style={styles.sideCol} pointerEvents="none">
-          <View style={styles.dpadVertical}>
-            <View style={[styles.dpadBtn, pressedMaju && styles.dpadBtnActive]}>
-              <Text style={styles.dpadIcon}>▲</Text>
-              <Text style={styles.dpadText}>MAJU</Text>
-            </View>
-            <View style={{ height: 14 }} />
-            <View
-              style={[styles.dpadBtn, pressedMundur && styles.dpadBtnActive]}
+      {/* ── MAIN ── */}
+      <View style={styles.main}>
+
+        {/* ── LEFT PANEL: GERAK (MAJU/MUNDUR) ── */}
+        <View style={styles.sideCol} pointerEvents="box-none">
+          <View style={styles.verticalDpad} pointerEvents="box-none">
+            <RNGHTouchable
+              onPressIn={() => setArahGerak(CMD_FORWARD)}
+              onPressOut={() => setArahGerak(prev => prev === CMD_FORWARD ? CMD_STOP : prev)}
+              containerStyle={[styles.dpadBtnVertical, styles.dpadTopVertical]}
+              style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahGerak === CMD_FORWARD ? theme.btnActive : theme.btnInactiveBg }]}
+              activeOpacity={0.7}
             >
-              <Text style={styles.dpadIcon}>▼</Text>
-              <Text style={styles.dpadText}>MUNDUR</Text>
-            </View>
+              <Text style={[styles.dpadIcon, { color: theme.textMuted }]}>▲</Text>
+              <Text style={[styles.dpadText, { color: theme.textMuted }]}>MAJU</Text>
+            </RNGHTouchable>
+
+            <RNGHTouchable
+              onPressIn={() => setArahGerak(CMD_BACKWARD)}
+              onPressOut={() => setArahGerak(prev => prev === CMD_BACKWARD ? CMD_STOP : prev)}
+              containerStyle={[styles.dpadBtnVertical, styles.dpadBottomVertical]}
+              style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahGerak === CMD_BACKWARD ? theme.btnActive : theme.btnInactiveBg }]}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.dpadText, { color: theme.textMuted }]}>MUNDUR</Text>
+              <Text style={[styles.dpadIcon, { color: theme.textMuted, marginTop: 4 }]}>▼</Text>
+            </RNGHTouchable>
           </View>
-          <Text style={styles.subText}>ARAH GERAK</Text>
+          <Text style={[styles.subText, { color: theme.textMuted, marginTop: 10 }]}>GERAK</Text>
         </View>
 
-        {/* ── CENTER: SPEED & TOGGLES ── */}
-        <View style={styles.centerCol}>
-          <Text style={styles.titleText}>kocepp</Text>
-          <Text style={styles.subtitleText}>CONTROLLER</Text>
-          <Text style={styles.speedVal}>{speed * 10}%</Text>
-          <Text style={styles.speedLabel}>SPEED</Text>
-          <Slider
-            style={styles.slider}
-            minimumValue={0}
-            maximumValue={10}
-            step={1}
-            value={speed}
-            onValueChange={handleSpeedChange}
-            minimumTrackTintColor={colorAccentBlue}
-            maximumTrackTintColor="#333333"
-            thumbTintColor={colorAccentBlue}
-          />
+        {/* ── CENTER ── */}
+        <View style={styles.centerCol} pointerEvents="box-none">
+          <Pressable
+            onPress={() => setMapExpanded(true)}
+            style={[styles.mapContainer, { backgroundColor: theme.card, shadowColor: theme.mapShadow }]}
+          >
+            <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+              <MapView
+                style={StyleSheet.absoluteFillObject}
+                customMapStyle={isDark ? mapStyleDark : []}
+                scrollEnabled={false} zoomEnabled={false} rotateEnabled={false} pitchEnabled={false}
+                region={{ latitude: gpsData.lat, longitude: gpsData.lng, latitudeDelta: 0.005, longitudeDelta: 0.005 }}
+              >
+                <Marker coordinate={{ latitude: gpsData.lat, longitude: gpsData.lng }} />
+              </MapView>
+            </View>
+            <View style={styles.mapTapHint}>
+              <Text style={styles.mapTapHintText}>⤢</Text>
+            </View>
+          </Pressable>
+
+          <View style={styles.speedRow}>
+            <Text style={[styles.speedVal, { color: theme.text }]}>{speedVal * 10}%</Text>
+            <Slider
+              style={styles.slider}
+              minimumValue={0} maximumValue={10} step={1} value={speedVal}
+              onValueChange={(val) => {
+                setSpeedVal(val);
+                let speedStr = "0";
+                if (val === 0) speedStr = "0";
+                else if (val >= 1 && val <= 9) speedStr = String(val);
+                else if (val === 10) speedStr = CMD_SPEED_100;
+                setSpeedState(speedStr);
+              }}
+              minimumTrackTintColor={colorAccentBlue}
+              maximumTrackTintColor={theme.border}
+              thumbTintColor={colorAccentBlue}
+            />
+          </View>
+
           <View style={styles.centerBtnRow}>
-            <CenterButton
-              label="KLAKSON"
-              icon="🔔"
-              isMomentary={true}
-              onPressIn={() => sendCommand({ klakson: CMD_HORN_ON })}
-              onPressOut={() => sendCommand({ klakson: CMD_HORN_OFF })}
+            <CenterButton label="KLAKSON" icon="🔔" isMomentary={true} isActive={klakson === CMD_HORN_ON}
+              onPressIn={() => setKlakson(CMD_HORN_ON)}
+              onPressOut={() => setKlakson(CMD_HORN_OFF)}
             />
             <View style={{ width: 15 }} />
-            <CenterButton
-              label="LINEFOLLOWER"
-              icon="↔"
-              isActive={isLinefollowerOn}
-              onPress={() => {
-                const next = !isLinefollowerOn;
-                setIsLinefollowerOn(next);
-                sendCommand({ lf_mode: next ? CMD_EXTRA_ON : CMD_EXTRA_OFF });
-              }}
+            <CenterButton label="LINEFOLLOWER" icon="↔" isActive={lfMode === CMD_EXTRA_ON}
+              onPress={() => setLfMode(prev => prev === CMD_EXTRA_ON ? CMD_EXTRA_OFF : CMD_EXTRA_ON)}
             />
           </View>
         </View>
 
-        {/* ── RIGHT: KIRI / KANAN ── */}
-        <View style={styles.sideCol} pointerEvents="none">
-          <View style={styles.dpadHorizontal}>
-            <View style={[styles.dpadBtn, pressedKiri && styles.dpadBtnActive]}>
-              <Text style={styles.dpadIcon}>◄</Text>
-              <Text style={styles.dpadText}>KIRI</Text>
-            </View>
-            <View style={{ width: 14 }} />
-            <View
-              style={[styles.dpadBtn, pressedKanan && styles.dpadBtnActive]}
+        {/* ── RIGHT PANEL: BELOK (KIRI/KANAN) ── */}
+        <View style={styles.sideCol} pointerEvents="box-none">
+          <View style={styles.horizontalDpad} pointerEvents="box-none">
+            <RNGHTouchable
+              onPressIn={() => setArahBelok(CMD_LEFT)}
+              onPressOut={() => setArahBelok(prev => prev === CMD_LEFT ? CMD_STOP : prev)}
+              containerStyle={[styles.dpadBtnHorizontal, styles.dpadLeftHorizontal]}
+              style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahBelok === CMD_LEFT ? theme.btnActive : theme.btnInactiveBg }]}
+              activeOpacity={0.7}
             >
-              <Text style={styles.dpadIcon}>►</Text>
-              <Text style={styles.dpadText}>KANAN</Text>
-            </View>
+              <Text style={[styles.dpadIcon, { color: theme.textMuted }]}>◄</Text>
+              <Text style={[styles.dpadText, { color: theme.textMuted }]}>KIRI</Text>
+            </RNGHTouchable>
+
+            <RNGHTouchable
+              onPressIn={() => setArahBelok(CMD_RIGHT)}
+              onPressOut={() => setArahBelok(prev => prev === CMD_RIGHT ? CMD_STOP : prev)}
+              containerStyle={[styles.dpadBtnHorizontal, styles.dpadRightHorizontal]}
+              style={[styles.rnghBtn, { borderColor: theme.border, backgroundColor: arahBelok === CMD_RIGHT ? theme.btnActive : theme.btnInactiveBg }]}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.dpadIcon, { color: theme.textMuted }]}>►</Text>
+              <Text style={[styles.dpadText, { color: theme.textMuted }]}>KANAN</Text>
+            </RNGHTouchable>
           </View>
-          <Text style={styles.subText}>ARAH BELOK</Text>
+          <Text style={[styles.subText, { color: theme.textMuted, marginTop: 10 }]}>ARAH</Text>
         </View>
       </View>
 
       {/* ── FOOTER ── */}
       <View style={styles.footer}>
-        <Text style={styles.footerText}>
-          <Text style={{ color: isConnected ? colorAccentBlue : "#555" }}>
-            ●
-          </Text>{" "}
+        <Text style={[styles.footerText, { color: theme.textMuted }]}>
+          <Text style={{ color: isConnected ? colorAccentBlue : theme.textMuted }}>●</Text>{" "}
           {isConnected ? "Online" : "Offline"}
         </Text>
-        <Text style={styles.footerText}>teknik otomasi</Text>
+        <Text style={[styles.footerText, { color: theme.textMuted }]}>teknik otomasi</Text>
       </View>
     </SafeAreaView>
   );
@@ -425,127 +424,72 @@ export default function ControllerScreen() {
 //  STYLES
 // ──────────────────────────────────────────────
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: colorBg },
+  container: { flex: 1 },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
     paddingHorizontal: 20,
     paddingTop: 15,
+    zIndex: 10,
   },
   topBtn: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: colorBorder,
-    borderRadius: 8,
-    paddingVertical: 12,
-    marginHorizontal: 5,
-    alignItems: "center",
-    justifyContent: "center",
+    flex: 1, borderWidth: 1, borderRadius: 8, paddingVertical: 12,
+    marginHorizontal: 5, alignItems: "center", justifyContent: "center",
   },
-  topBtnText: {
-    color: colorTextWhite,
-    fontSize: 12,
-    fontWeight: "bold",
-    letterSpacing: 1,
-  },
+  topBtnText: { fontSize: 12, fontWeight: "bold", letterSpacing: 1 },
 
-  main: {
-    flex: 1,
-    flexDirection: "row",
-    paddingHorizontal: 20,
-    paddingBottom: 10,
-  },
-  sideCol: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "flex-end",
-    paddingBottom: 20,
-  },
-  centerCol: {
-    flex: 1.2,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingTop: 10,
-  },
+  main: { flex: 1, flexDirection: "row", paddingHorizontal: 20, paddingBottom: 10 },
 
-  dpadVertical: {
-    flexDirection: "column",
-    alignItems: "center",
-    marginBottom: 12,
-  },
-  dpadHorizontal: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 12,
-  },
-  dpadBtn: {
-    width: 82,
-    height: 82,
-    borderWidth: 1,
-    borderColor: "#333333",
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#1E1E1E",
-  },
-  dpadBtnActive: {
-    backgroundColor: "#5A5A5A",
-    borderColor: "#AAAAAA",
-  },
-  dpadIcon: { color: colorTextMuted, fontSize: 14, marginBottom: 4 },
-  dpadText: {
-    color: colorTextMuted,
-    fontSize: 9,
-    fontWeight: "bold",
-    letterSpacing: 1,
-  },
-  subText: {
-    color: colorTextMuted,
-    fontSize: 10,
-    letterSpacing: 1,
-    fontWeight: "600",
-  },
+  sideCol: { flex: 1, alignItems: "center", justifyContent: "center" },
+  centerCol: { flex: 1.2, alignItems: "center", justifyContent: "center", paddingTop: 10, zIndex: 5 },
 
-  titleText: { color: colorTextWhite, fontSize: 22, fontWeight: "bold" },
-  subtitleText: {
-    color: colorTextMuted,
-    fontSize: 10,
-    letterSpacing: 2,
-    marginTop: 2,
-    marginBottom: 20,
+  mapContainer: {
+    width: "95%", height: 160, borderRadius: 16, overflow: "hidden",
+    elevation: 5, shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3, shadowRadius: 5, marginBottom: 20,
   },
-  speedVal: { color: colorTextWhite, fontSize: 32, fontWeight: "bold" },
-  speedLabel: {
-    color: colorTextMuted,
-    fontSize: 10,
-    letterSpacing: 1,
-    marginBottom: 10,
+  map: { ...StyleSheet.absoluteFillObject },
+  mapTapHint: {
+    position: "absolute", top: 6, right: 6,
+    backgroundColor: "rgba(0,0,0,0.45)", borderRadius: 6,
+    width: 26, height: 26, alignItems: "center", justifyContent: "center",
   },
-  slider: { width: "80%", height: 40, marginBottom: 20 },
+  mapTapHintText: { color: "#FFFFFF", fontSize: 16, fontWeight: "bold" },
+
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "center", alignItems: "center" },
+  modalMapWrapper: { width: "90%", height: "85%", borderRadius: 20, overflow: "hidden", elevation: 10 },
+  modalMapInner: { flex: 1, borderRadius: 20, overflow: "hidden" },
+  modalCloseBtn: {
+    position: "absolute", top: 12, right: 12,
+    backgroundColor: "rgba(0,0,0,0.55)", borderRadius: 20,
+    width: 36, height: 36, alignItems: "center", justifyContent: "center", elevation: 5,
+  },
+  modalCloseBtnText: { color: "#FFFFFF", fontSize: 18, fontWeight: "bold" },
+
+  speedRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", width: "100%", marginBottom: 20 },
+  speedVal: { fontSize: 24, fontWeight: "bold", marginRight: 10, width: 45, textAlign: "right" },
+  slider: { flex: 1, height: 40, maxWidth: 200 },
+
+  verticalDpad: { width: 80, height: 160, position: 'relative' },
+  dpadBtnVertical: { position: 'absolute', width: 80, height: 75 },
+  dpadTopVertical: { top: 0, left: 0 },
+  dpadBottomVertical: { bottom: 0, left: 0 },
+
+  horizontalDpad: { width: 160, height: 80, position: 'relative' },
+  dpadBtnHorizontal: { position: 'absolute', width: 75, height: 80 },
+  dpadLeftHorizontal: { left: 0, top: 0 },
+  dpadRightHorizontal: { right: 0, top: 0 },
+  
+  rnghBtn: { flex: 1, borderWidth: 1, borderRadius: 10, alignItems: "center", justifyContent: "center", width: "100%", height: "100%" },
+  
+  dpadIcon: { fontSize: 14, marginBottom: 2 },
+  dpadText: { fontSize: 9, fontWeight: "bold", letterSpacing: 0.5 },
+  subText: { fontSize: 10, letterSpacing: 1, fontWeight: "600" },
 
   centerBtnRow: { flexDirection: "row", justifyContent: "center" },
-  centerBtn: {
-    borderWidth: 1,
-    borderColor: colorBorder,
-    borderRadius: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 15,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  centerBtnActive: { backgroundColor: "#222" },
-  centerBtnText: {
-    color: colorTextWhite,
-    fontSize: 11,
-    fontWeight: "bold",
-    letterSpacing: 1,
-  },
+  centerBtn: { borderWidth: 1, borderRadius: 8, paddingVertical: 12, paddingHorizontal: 15, alignItems: "center", justifyContent: "center" },
+  centerBtnText: { fontSize: 11, fontWeight: "bold", letterSpacing: 1 },
 
-  footer: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingBottom: 10,
-  },
-  footerText: { color: colorTextMuted, fontSize: 11 },
+  footer: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 20, paddingBottom: 10 },
+  footerText: { fontSize: 11 },
 });

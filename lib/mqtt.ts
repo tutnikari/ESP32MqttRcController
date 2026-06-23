@@ -1,8 +1,9 @@
 import mqtt, { MqttClient } from 'mqtt';
 
-const SERVER_URI = 'ws://broker.emqx.io:8083/mqtt';
-export const TOPIC_CONTROL = 'kocepp/otomasi/kendali';
-export const TOPIC_STATUS = 'kocepp/otomasi/status';
+const SERVER_URI = 'ws://broker.hivemq.com:8000/mqtt';
+export const TOPIC_CONTROL = 'kocepp/v2/kendali';
+export const TOPIC_STATUS = 'kocepp/v2/status';
+export const TOPIC_GPS = 'kocepp/v2/gps';
 
 type MessageCallback = (topic: string, message: string) => void;
 type ConnectionCallback = () => void;
@@ -15,11 +16,12 @@ class MqttHelper {
   public onConnectionSuccessful?: ConnectionCallback;
   public onConnectionFailed?: ErrorCallback;
   public onConnectionLost?: ErrorCallback;
+  public onDisconnected?: ConnectionCallback;
   public onMessageReceived?: MessageCallback;
 
   connect() {
     try {
-      const clientId = `mqtt_${Math.random().toString(16).slice(3)}`;
+      const clientId = `Kocepp_RN_App_${Math.random().toString(16).slice(3)}`;
       
       this.client = mqtt.connect(SERVER_URI, {
         clientId,
@@ -76,11 +78,18 @@ class MqttHelper {
 
   disconnect() {
     if (this.client) {
-      this.client.end(false, () => {
-        this.isConnected = false;
+      this.isConnected = false;
+      this.client.end(true, () => {
         console.log('Disconnected successfully');
+        if (this.onDisconnected) {
+          this.onDisconnected();
+        }
       });
       this.client = null;
+      // Also fire immediately in case end() callback is delayed
+      if (this.onDisconnected) {
+        this.onDisconnected();
+      }
     }
   }
 
